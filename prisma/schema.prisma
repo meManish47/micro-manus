@@ -11,3 +11,46 @@ generator client {
 datasource db {
   provider = "postgresql"
 }
+
+model User {
+  id            String   @id // Supabase auth user id
+  email         String   @unique
+  creditBalance Float    @default(0)
+  createdAt     DateTime @default(now())
+  chats         Chat[]
+  payments      Payment[]
+}
+
+model Chat {
+  id        String     @id @default(cuid())
+  userId    String
+  user      User       @relation(fields: [userId], references: [id])
+  title     String?
+  messages  Json       // full messages array: user/assistant/tool_call/tool_result
+  createdAt DateTime   @default(now())
+  turns     ChatTurn[]
+}
+
+model ChatTurn {
+  id                  String   @id @default(cuid())
+  chatId              String
+  chat                Chat     @relation(fields: [chatId], references: [id])
+  turnNumber          Int
+  model               String
+  inputTokens         Int
+  outputTokens         Int
+  cacheCreationTokens Int      @default(0)
+  cacheReadTokens     Int      @default(0)
+  costUsd             Float
+  createdAt           DateTime @default(now())
+}
+
+model Payment {
+  id              String   @id @default(cuid())
+  userId          String
+  user            User     @relation(fields: [userId], references: [id])
+  stripeSessionId String   @unique   // used to prevent double-granting on webhook retries
+  status          String   // pending, completed
+  creditsGranted  Float
+  createdAt       DateTime @default(now())
+}
