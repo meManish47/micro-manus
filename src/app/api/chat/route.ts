@@ -22,12 +22,14 @@ export async function POST(request: NextRequest) {
     provider,
     model,
     apiKey,
+    baseURL,
   } = await request.json() as {
     chatId?:     string
     userMessage: string
     provider:    Provider
     model:       string
     apiKey:      string
+    baseURL?:    string
   }
 
   if (!userMessage?.trim()) {
@@ -79,10 +81,19 @@ export async function POST(request: NextRequest) {
   // ── Run agent loop ────────────────────────────────────────────────────────────
   let result
   try {
-    result = await runAgentLoop({ messages, provider, model, apiKey, chatId, userId: user.id })
-  } catch (err) {
+    result = await runAgentLoop({ messages, provider, model, apiKey, baseURL, chatId, userId: user.id })
+  } catch (err: any) {
     console.error('[chat/route] Agent loop error:', err)
+    // Map common API errors to a clean user-facing message
+    if (err.status === 401 || err.status === 403) {
+      return NextResponse.json({ error: 'Invalid API key or provider error' }, { status: 400 })
+    }
     const message = err instanceof Error ? err.message : 'Unknown error'
+    
+    if (message === 'Model provider temporarily unavailable, please try again in a moment') {
+      return NextResponse.json({ error: message }, { status: 503 })
+    }
+    
     return NextResponse.json({ error: `Agent error: ${message}` }, { status: 500 })
   }
 

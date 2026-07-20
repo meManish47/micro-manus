@@ -1,10 +1,11 @@
 import Anthropic from '@anthropic-ai/sdk'
 import OpenAI from 'openai'
+import { GoogleGenAI } from '@google/genai'
 import { prisma } from './prisma'
-import { ANTHROPIC_TOOLS, OPENAI_TOOLS, executeTool } from './tools'
+import { ANTHROPIC_TOOLS, OPENAI_TOOLS, GEMINI_TOOLS, executeTool } from './tools'
 
 // ── Types ────────────────────────────────────────────────────────────────────
-export type Provider = 'anthropic' | 'openai' | 'kimi'
+export type Provider = 'anthropic' | 'openai' | 'kimi' | 'gemini'
 
 export interface AgentLoopParams {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -14,6 +15,7 @@ export interface AgentLoopParams {
   apiKey: string
   chatId: string
   userId: string
+  baseURL?: string
 }
 
 export interface AgentResult {
@@ -24,6 +26,32 @@ export interface AgentResult {
 }
 
 const MAX_ITERATIONS = 10
+
+// ── Retry Helper ─────────────────────────────────────────────────────────────
+async function withRetry<T>(fn: () => Promise<T>): Promise<T> {
+  const maxAttempts = 3
+  for (let attempt = 0; attempt <= maxAttempts; attempt++) {
+    try {
+      return await fn()
+    } catch (err: any) {
+      const status = err?.status || err?.response?.status || err?.code
+      const isTransient = status === 429 || status === 503 || status === 500 || status === 502 || status === 504 || err?.name === 'TimeoutError' || err?.message?.toLowerCase().includes('timeout')
+      
+      if (isTransient) {
+        if (attempt === maxAttempts) {
+          throw new Error('Model provider temporarily unavailable, please try again in a moment')
+        }
+        const waitMs = Math.min(Math.pow(2, attempt) * 1000, 10000)
+        console.log(`[agent] Transient error (status: ${status || 'timeout'}). Retrying in ${waitMs}ms (attempt ${attempt + 1}/${maxAttempts})...`)
+        await new Promise(r => setTimeout(r, waitMs))
+      } else {
+        // Unhandled non-transient error
+        throw err
+      }
+    }
+  }
+  throw new Error('Model provider temporarily unavailable, please try again in a moment')
+}
 
 // ── Credit guard ─────────────────────────────────────────────────────────────
 async function hasCredits(userId: string): Promise<boolean> {
@@ -38,6 +66,9 @@ async function hasCredits(userId: string): Promise<boolean> {
 export async function runAgentLoop(params: AgentLoopParams): Promise<AgentResult> {
   if (params.provider === 'anthropic') {
     return runAnthropicLoop(params)
+  }
+  if (params.provider === 'gemini') {
+    return runGeminiLoop(params)
   }
   return runOpenAILoop(params)
 }
@@ -67,13 +98,13 @@ async function runAnthropicLoop(params: AgentLoopParams): Promise<AgentResult> {
     console.log(`\n[agent] ── Anthropic iteration ${turnNumber} ──────────────────`)
     console.log(`[agent] model: ${params.model}, messages: ${messages.length}`)
 
-    const response = await client.messages.create({
+    const response = await withRetry(() => client.messages.create({
       model:      params.model,
       max_tokens: 4096,
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       tools:      ANTHROPIC_TOOLS as unknown as any,
       messages,
-    })
+    }))
 
     console.log(`[agent] stop_reason: ${response.stop_reason}`)
     console.log(`[agent] tokens — in: ${response.usage.input_tokens}, out: ${response.usage.output_tokens}`)
@@ -138,11 +169,14 @@ async function runAnthropicLoop(params: AgentLoopParams): Promise<AgentResult> {
 
 // ── OpenAI / Kimi (OpenAI-compatible) loop ───────────────────────────────────
 async function runOpenAILoop(params: AgentLoopParams): Promise<AgentResult> {
+  let baseURL: string | undefined = params.baseURL
+  if (params.provider === 'kimi' && !baseURL) {
+    baseURL = 'https://api.moonshot.cn/v1'
+  }
+
   const client = new OpenAI({
     apiKey:  params.apiKey,
-    baseURL: params.provider === 'kimi'
-      ? 'https://api.moonshot.cn/v1'
-      : undefined,
+    baseURL,
   })
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -166,11 +200,11 @@ async function runOpenAILoop(params: AgentLoopParams): Promise<AgentResult> {
     console.log(`\n[agent] ── ${params.provider} iteration ${turnNumber} ──────────────────`)
     console.log(`[agent] model: ${params.model}, messages: ${messages.length}`)
 
-    const response = await client.chat.completions.create({
+    const response = await withRetry(() => client.chat.completions.create({
       model:    params.model,
       tools:    OPENAI_TOOLS,
       messages,
-    })
+    }))
 
     const choice       = response.choices[0]
     const finishReason = choice.finish_reason
@@ -219,6 +253,119 @@ async function runOpenAILoop(params: AgentLoopParams): Promise<AgentResult> {
         content:      result,
       }]
     }
+  }
+
+  console.log('[agent] Max iterations reached.')
+  return { answer: 'Maximum iterations reached without a final answer.', messages }
+}
+
+// ── Gemini loop ──────────────────────────────────────────────────────────────
+async function runGeminiLoop(params: AgentLoopParams): Promise<AgentResult> {
+  const ai = new GoogleGenAI({ apiKey: params.apiKey })
+  
+  // Convert existing messages to Gemini format
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let messages: any[] = params.messages.map((m: any) => {
+    if (m.parts) return m // Already Gemini format
+    const role = m.role === 'assistant' ? 'model' : m.role
+    let text = ''
+    if (typeof m.content === 'string') {
+      text = m.content
+    } else if (Array.isArray(m.content)) {
+      text = m.content.filter((c: any) => c.type === 'text').map((c: any) => c.text).join('\n')
+    }
+    return { role, parts: [{ text }] }
+  })
+  
+  let turnNumber = 0
+
+  while (turnNumber < MAX_ITERATIONS) {
+    if (turnNumber > 0) {
+      const ok = await hasCredits(params.userId)
+      if (!ok) {
+        console.log(`[agent] Out of credits at iteration ${turnNumber + 1}, stopping.`)
+        return {
+          answer: 'You have run out of credits. Please top up to continue.',
+          messages,
+          outOfCredits: true,
+        }
+      }
+    }
+
+    turnNumber++
+    console.log(`\n[agent] ── Gemini iteration ${turnNumber} ──────────────────`)
+    console.log(`[agent] model: ${params.model}, messages: ${messages.length}`)
+    
+    // Log the most recent message so we can visually confirm thought_signatures
+    if (messages.length > 0) {
+      console.log(`[agent] Last message going to Gemini:`, JSON.stringify(messages[messages.length - 1]))
+    }
+
+    const response = await withRetry(() => ai.models.generateContent({
+      model: params.model,
+      contents: messages,
+      config: {
+        tools: [{ functionDeclarations: GEMINI_TOOLS }],
+      }
+    }))
+
+    const functionCalls = response.functionCalls
+    
+    console.log(`[agent] tokens — prompt: ${response.usageMetadata?.promptTokenCount}, candidates: ${response.usageMetadata?.candidatesTokenCount}`)
+
+    // Persist ChatTurn
+    await prisma.chatTurn.create({
+      data: {
+        chatId:              params.chatId,
+        turnNumber,
+        model:               params.model,
+        inputTokens:         response.usageMetadata?.promptTokenCount ?? 0,
+        outputTokens:        response.usageMetadata?.candidatesTokenCount ?? 0,
+        cacheCreationTokens: 0,
+        cacheReadTokens:     0,
+        costUsd:             0,
+      },
+    })
+
+    if (!functionCalls || functionCalls.length === 0) {
+      // Final answer
+      const text = response.text || ''
+      messages = [...messages, { role: 'model', parts: [{ text }] }]
+      console.log(`[agent] Final answer (${text.length} chars)`)
+      return { answer: text, messages }
+    }
+
+    // Append assistant message EXACTLY as returned by Gemini (maintains thought_signature and any hidden fields)
+    const candidateContent = response.candidates?.[0]?.content
+    if (candidateContent) {
+      messages = [...messages, candidateContent]
+    } else {
+      messages = [...messages, { role: 'model', parts: [] }]
+    }
+
+    // Execute all tool calls
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const functionResponses: any[] = []
+    
+    for (const call of functionCalls) {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const args = call.args as Record<string, any>
+      const callName = call.name as string
+      console.log(`[agent] Tool call → ${callName}(${JSON.stringify(args)})`)
+      
+      const resultString = await executeTool(callName, args)
+      console.log(`[agent] Tool result preview: ${resultString.slice(0, 120)}…`)
+      
+      functionResponses.push({
+        functionResponse: {
+          name: call.name,
+          response: { result: resultString }
+        }
+      })
+    }
+
+    // Append all tool results as a single user turn per Gemini docs
+    messages = [...messages, { role: 'user', parts: functionResponses }]
   }
 
   console.log('[agent] Max iterations reached.')

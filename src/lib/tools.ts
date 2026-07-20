@@ -58,6 +58,36 @@ export const ANTHROPIC_TOOLS = [
   },
 ] as const
 
+// ── Tool schema for Gemini ───────────────────────────────────────────────────
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function toGeminiTool(tool: any) {
+  const params = JSON.parse(JSON.stringify(tool.input_schema))
+  
+  // Convert standard lowercase JSON schema types to Gemini's uppercase Types
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  function mapTypes(obj: any) {
+    if (!obj || typeof obj !== 'object') return
+    if (obj.type && typeof obj.type === 'string') {
+      obj.type = obj.type.toUpperCase()
+    }
+    for (const key in obj) {
+      if (typeof obj[key] === 'object') {
+        mapTypes(obj[key])
+      }
+    }
+  }
+  mapTypes(params)
+
+  return {
+    name: tool.name,
+    description: tool.description,
+    parameters: params,
+  }
+}
+
+export const GEMINI_TOOLS = ANTHROPIC_TOOLS.map(toGeminiTool)
+
+
 // ── Tool schema for OpenAI / OpenAI-compatible (Kimi) ───────────────────────
 export const OPENAI_TOOLS = [
   {
