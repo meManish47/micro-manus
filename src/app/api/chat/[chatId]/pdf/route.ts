@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { prisma } from '@/lib/prisma'
 import { marked } from 'marked'
-import puppeteer from 'puppeteer'
+import { launchPdfBrowser } from '@/lib/pdf/browser'
 import Anthropic from '@anthropic-ai/sdk'
 import OpenAI from 'openai'
 import { GoogleGenAI } from '@google/genai'
@@ -179,9 +179,7 @@ export async function POST(
 </html>`
 
     // ── Puppeteer → PDF ───────────────────────────────────────────────────────
-    const browser = await puppeteer.launch({
-      args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'],
-    })
+    const browser = await launchPdfBrowser()
     try {
       const page = await browser.newPage()
       await page.setContent(html, { waitUntil: 'domcontentloaded' })

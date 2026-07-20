@@ -181,7 +181,21 @@ export default function ChatPage() {
     router.replace('/login')
   }
 
-  const hasAnswer = messages.length > 0 && messages[messages.length - 1].role === 'assistant' && !isLoading
+  const canExportPDF = Boolean(chatId && messages.some(m => m.role === 'assistant'))
+
+  const pdfButtonStyle = (fullWidth = false): React.CSSProperties => ({
+    display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px',
+    width: fullWidth ? '100%' : 'auto',
+    padding: fullWidth ? '10px 14px' : '7px 14px',
+    borderRadius: 'var(--radius-md)',
+    border: '1px solid rgba(110,86,207,0.35)',
+    background: 'var(--accent-subtle)',
+    color: 'var(--accent-bright)',
+    fontSize: '13px', fontWeight: 500,
+    cursor: isGeneratingPDF ? 'not-allowed' : 'pointer',
+    opacity: isGeneratingPDF ? 0.6 : 1,
+    transition: 'all 0.15s', fontFamily: 'var(--font-sans)',
+  })
 
   return (
     <div style={{ display: 'flex', height: '100vh', overflow: 'hidden', background: 'var(--bg-base)', fontFamily: 'var(--font-sans)' }}>
@@ -284,7 +298,19 @@ export default function ChatPage() {
         </div>
 
         {/* Footer */}
-        <div style={{ padding: '12px', borderTop: '1px solid var(--border)' }}>
+        <div style={{ padding: '12px', borderTop: '1px solid var(--border)', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+          {canExportPDF && (
+            <button
+              onClick={handleGeneratePDF}
+              disabled={isGeneratingPDF}
+              style={pdfButtonStyle(true)}
+              onMouseEnter={e => { if (!isGeneratingPDF) { e.currentTarget.style.background = 'rgba(110,86,207,0.18)'; e.currentTarget.style.borderColor = 'rgba(110,86,207,0.55)' } }}
+              onMouseLeave={e => { e.currentTarget.style.background = 'var(--accent-subtle)'; e.currentTarget.style.borderColor = 'rgba(110,86,207,0.35)' }}
+            >
+              {isGeneratingPDF ? <Spinner size={14} /> : <FileText size={14} />}
+              {isGeneratingPDF ? 'Generating PDF…' : 'Generate PDF Report'}
+            </button>
+          )}
           <button
             onClick={handleSignOut}
             style={{
@@ -318,23 +344,16 @@ export default function ChatPage() {
           </div>
           <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
             {chatId && <Badge color="accent">Session active</Badge>}
-            {hasAnswer && (
+            {canExportPDF && (
               <button
                 onClick={handleGeneratePDF}
                 disabled={isGeneratingPDF}
-                style={{
-                  display: 'flex', alignItems: 'center', gap: '6px',
-                  padding: '7px 14px', borderRadius: 'var(--radius-md)',
-                  border: '1px solid var(--border)', background: 'var(--bg-elevated)',
-                  color: 'var(--text-secondary)', fontSize: '12px', fontWeight: 500,
-                  cursor: isGeneratingPDF ? 'not-allowed' : 'pointer', opacity: isGeneratingPDF ? 0.6 : 1,
-                  transition: 'all 0.15s', fontFamily: 'var(--font-sans)',
-                }}
-                onMouseEnter={e => { if (!isGeneratingPDF) { e.currentTarget.style.borderColor = 'rgba(110,86,207,0.4)'; e.currentTarget.style.color = 'var(--text-primary)' } }}
-                onMouseLeave={e => { e.currentTarget.style.borderColor = 'var(--border)'; e.currentTarget.style.color = 'var(--text-secondary)' }}
+                style={pdfButtonStyle()}
+                onMouseEnter={e => { if (!isGeneratingPDF) { e.currentTarget.style.background = 'rgba(110,86,207,0.18)'; e.currentTarget.style.borderColor = 'rgba(110,86,207,0.55)' } }}
+                onMouseLeave={e => { e.currentTarget.style.background = 'var(--accent-subtle)'; e.currentTarget.style.borderColor = 'rgba(110,86,207,0.35)' }}
               >
                 {isGeneratingPDF ? <Spinner size={12} /> : <Download size={13} />}
-                {isGeneratingPDF ? 'Generating…' : 'Export PDF'}
+                {isGeneratingPDF ? 'Generating…' : 'Generate PDF'}
               </button>
             )}
           </div>
@@ -346,7 +365,17 @@ export default function ChatPage() {
             <EmptyState provider={providerConfig.label} />
           ) : (
             messages.map((msg, i) => (
-              <MessageBubble key={i} message={msg} index={i} />
+              <MessageBubble
+                key={i}
+                message={msg}
+                index={i}
+                isLastAssistant={
+                  msg.role === 'assistant' &&
+                  messages.slice(i + 1).every(m => m.role !== 'assistant')
+                }
+                onGeneratePDF={canExportPDF ? handleGeneratePDF : undefined}
+                isGeneratingPDF={isGeneratingPDF}
+              />
             ))
           )}
 
@@ -474,7 +503,19 @@ function AgentAvatar() {
   )
 }
 
-function MessageBubble({ message, index }: { message: Message; index: number }) {
+function MessageBubble({
+  message,
+  index,
+  isLastAssistant,
+  onGeneratePDF,
+  isGeneratingPDF,
+}: {
+  message: Message
+  index: number
+  isLastAssistant?: boolean
+  onGeneratePDF?: () => void
+  isGeneratingPDF?: boolean
+}) {
   const isUser = message.role === 'user'
   return (
     <div className="animate-fade-in-up" style={{
@@ -483,25 +524,46 @@ function MessageBubble({ message, index }: { message: Message; index: number }) 
       animationDelay: `${Math.min(index * 0.04, 0.2)}s`,
     }}>
       {!isUser && <AgentAvatar />}
-      <div style={{
-        maxWidth: '75%',
-        background: isUser
-          ? 'linear-gradient(135deg, var(--accent) 0%, #7c6ac8 100%)'
-          : 'var(--bg-elevated)',
-        border: isUser ? 'none' : '1px solid var(--border)',
-        borderRadius: isUser
-          ? 'var(--radius-lg) var(--radius-lg) var(--radius-sm) var(--radius-lg)'
-          : '0 var(--radius-lg) var(--radius-lg) var(--radius-lg)',
-        padding: '12px 16px',
-        boxShadow: isUser ? '0 2px 12px rgba(110,86,207,0.3)' : 'none',
-      }}>
-        <p style={{
-          fontSize: '14px', lineHeight: 1.7,
-          color: isUser ? '#fff' : 'var(--text-primary)',
-          whiteSpace: 'pre-wrap', wordBreak: 'break-word',
+      <div style={{ maxWidth: '75%', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+        <div style={{
+          background: isUser
+            ? 'linear-gradient(135deg, var(--accent) 0%, #7c6ac8 100%)'
+            : 'var(--bg-elevated)',
+          border: isUser ? 'none' : '1px solid var(--border)',
+          borderRadius: isUser
+            ? 'var(--radius-lg) var(--radius-lg) var(--radius-sm) var(--radius-lg)'
+            : '0 var(--radius-lg) var(--radius-lg) var(--radius-lg)',
+          padding: '12px 16px',
+          boxShadow: isUser ? '0 2px 12px rgba(110,86,207,0.3)' : 'none',
         }}>
-          {message.content}
-        </p>
+          <p style={{
+            fontSize: '14px', lineHeight: 1.7,
+            color: isUser ? '#fff' : 'var(--text-primary)',
+            whiteSpace: 'pre-wrap', wordBreak: 'break-word',
+          }}>
+            {message.content}
+          </p>
+        </div>
+        {isLastAssistant && onGeneratePDF && (
+          <button
+            onClick={onGeneratePDF}
+            disabled={isGeneratingPDF}
+            style={{
+              alignSelf: 'flex-start',
+              display: 'inline-flex', alignItems: 'center', gap: '6px',
+              padding: '6px 12px', borderRadius: 'var(--radius-md)',
+              border: '1px solid rgba(110,86,207,0.3)',
+              background: 'var(--accent-subtle)',
+              color: 'var(--accent-bright)', fontSize: '12px', fontWeight: 500,
+              cursor: isGeneratingPDF ? 'not-allowed' : 'pointer',
+              opacity: isGeneratingPDF ? 0.6 : 1,
+              transition: 'all 0.15s', fontFamily: 'var(--font-sans)',
+            }}
+          >
+            {isGeneratingPDF ? <Spinner size={11} /> : <FileText size={12} />}
+            {isGeneratingPDF ? 'Generating PDF…' : 'Generate PDF'}
+          </button>
+        )}
       </div>
       {isUser && (
         <div style={{
