@@ -1,8 +1,9 @@
 'use client'
 
-import { useEffect, useState, useRef } from 'react'
+import { useEffect, useState, useRef, Suspense } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
+import { CreditCard, Ticket, LogOut, CheckCircle, Clock, XCircle, Zap, RefreshCw } from 'lucide-react'
 
 type State =
   | { phase: 'loading' }
@@ -13,69 +14,44 @@ type State =
   | { phase: 'canceled' }
   | { phase: 'coupon_error'; message: string }
 
-export default function PaywallPage() {
-  const router = useRouter()
+function PaywallContent() {
+  const router       = useRouter()
   const searchParams = useSearchParams()
-  const sessionId = searchParams.get('session_id')
-  const canceled = searchParams.get('canceled')
+  const sessionId    = searchParams.get('session_id')
+  const canceled     = searchParams.get('canceled')
 
-  const [state, setState] = useState<State>({ phase: 'loading' })
+  const [state, setState]   = useState<State>({ phase: 'loading' })
   const [coupon, setCoupon] = useState('')
   const [applying, setApplying] = useState(false)
   const pollingRef = useRef<ReturnType<typeof setInterval> | null>(null)
 
-  // Fetch current balance on mount
   useEffect(() => {
-    if (canceled) {
-      setState({ phase: 'canceled' })
-      return
-    }
-
+    if (canceled) { setState({ phase: 'canceled' }); return }
     fetch('/api/credits/status')
       .then(r => r.json())
       .then(({ creditBalance }) => {
         if (sessionId) {
-          // Came back from Stripe — start polling
-          if (creditBalance > 0) {
-            router.replace('/chat')
-          } else {
-            setState({ phase: 'processing' })
-          }
+          creditBalance > 0 ? router.replace('/chat') : setState({ phase: 'processing' })
         } else {
-          setState(creditBalance > 0
-            ? { phase: 'has_credits', balance: creditBalance }
-            : { phase: 'no_credits' })
+          setState(creditBalance > 0 ? { phase: 'has_credits', balance: creditBalance } : { phase: 'no_credits' })
         }
       })
   }, [sessionId, canceled, router])
 
-  // Poll /api/credits/status every 2s after Stripe redirect
   useEffect(() => {
     if (state.phase !== 'processing') return
-
     let elapsed = 0
     pollingRef.current = setInterval(async () => {
       elapsed += 2
-      if (elapsed >= 20) {
-        clearInterval(pollingRef.current!)
-        setState({ phase: 'timeout' })
-        return
-      }
-
-      const res = await fetch('/api/credits/status')
-      const { creditBalance } = await res.json()
-      if (creditBalance > 0) {
-        clearInterval(pollingRef.current!)
-        router.replace('/chat')
-      }
+      if (elapsed >= 20) { clearInterval(pollingRef.current!); setState({ phase: 'timeout' }); return }
+      const { creditBalance } = await fetch('/api/credits/status').then(r => r.json())
+      if (creditBalance > 0) { clearInterval(pollingRef.current!); router.replace('/chat') }
     }, 2000)
-
     return () => clearInterval(pollingRef.current!)
   }, [state.phase, router])
 
   async function handleBuyCredits() {
-    const res = await fetch('/api/stripe/checkout', { method: 'POST' })
-    const { url, error } = await res.json()
+    const { url, error } = await fetch('/api/stripe/checkout', { method: 'POST' }).then(r => r.json())
     if (error) { alert(error); return }
     window.location.href = url
   }
@@ -83,129 +59,234 @@ export default function PaywallPage() {
   async function handleApplyCoupon() {
     setApplying(true)
     const res = await fetch('/api/credits/coupon', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ code: coupon }),
     })
     const data = await res.json()
     setApplying(false)
-    if (res.ok) {
-      router.replace('/chat')
-    } else {
-      setState({ phase: 'coupon_error', message: data.error ?? 'Invalid coupon' })
-    }
+    res.ok ? router.replace('/chat') : setState({ phase: 'coupon_error', message: data.error ?? 'Invalid coupon' })
   }
 
   async function handleSignOut() {
-    const supabase = createClient()
-    await supabase.auth.signOut()
+    await createClient().auth.signOut()
     router.replace('/login')
   }
 
-  // ── Render ───────────────────────────────────────────────────────
+  // ── Loading ──
   if (state.phase === 'loading') {
-    return <Screen><p className="text-gray-400">Loading…</p></Screen>
-  }
-
-  if (state.phase === 'processing') {
     return (
       <Screen>
-        <div className="flex flex-col items-center gap-4">
+        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '16px' }}>
           <Spinner />
-          <p className="text-lg font-medium text-white">Processing payment…</p>
-          <p className="text-sm text-gray-400">Confirming your credits, please wait.</p>
+          <p style={{ color: 'var(--text-secondary)', fontSize: '14px' }}>Loading your account…</p>
         </div>
       </Screen>
     )
   }
 
+  // ── Processing Stripe ──
+  if (state.phase === 'processing') {
+    return (
+      <Screen>
+        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '16px' }}>
+          <div style={{
+            width: '56px', height: '56px', borderRadius: '50%',
+            background: 'var(--accent-subtle)', display: 'flex',
+            alignItems: 'center', justifyContent: 'center',
+          }}>
+            <Spinner />
+          </div>
+          <div style={{ textAlign: 'center' }}>
+            <p style={{ fontSize: '16px', fontWeight: 600, color: 'var(--text-primary)', marginBottom: '6px' }}>
+              Processing payment
+            </p>
+            <p style={{ fontSize: '13px', color: 'var(--text-secondary)' }}>
+              Confirming your credits — this takes a few seconds.
+            </p>
+          </div>
+        </div>
+      </Screen>
+    )
+  }
+
+  // ── Timeout ──
   if (state.phase === 'timeout') {
     return (
       <Screen>
-        <p className="text-yellow-400 text-lg font-medium">Still processing…</p>
-        <p className="text-gray-400 text-sm mt-2">
-          Your payment is being confirmed. Refresh in a moment or check back shortly.
-        </p>
-        <button onClick={() => window.location.reload()} className={btn}>
-          Refresh
-        </button>
+        <div style={{ textAlign: 'center', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '16px' }}>
+          <Clock size={40} color="var(--amber)" />
+          <div>
+            <p style={{ fontSize: '16px', fontWeight: 600, color: 'var(--text-primary)', marginBottom: '6px' }}>
+              Still processing…
+            </p>
+            <p style={{ fontSize: '13px', color: 'var(--text-secondary)' }}>
+              Your payment is being confirmed. Try refreshing in a moment.
+            </p>
+          </div>
+          <PrimaryButton onClick={() => window.location.reload()} icon={<RefreshCw size={14} />}>
+            Refresh page
+          </PrimaryButton>
+        </div>
       </Screen>
     )
   }
 
+  // ── Has credits ──
   if (state.phase === 'has_credits') {
     return (
       <Screen>
-        <p className="text-2xl font-bold text-white">
-          You have <span className="text-emerald-400">{state.balance}</span> credits
-        </p>
-        <button onClick={() => router.push('/chat')} className={btn}>
-          Go to Chat →
-        </button>
+        <div style={{ textAlign: 'center', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '20px' }}>
+          <div style={{
+            width: '56px', height: '56px', borderRadius: '50%',
+            background: 'var(--emerald-subtle)', display: 'flex',
+            alignItems: 'center', justifyContent: 'center',
+          }}>
+            <CheckCircle size={26} color="var(--emerald)" />
+          </div>
+          <div>
+            <p style={{ fontSize: '16px', fontWeight: 600, color: 'var(--text-primary)', marginBottom: '4px' }}>
+              You&apos;re all set
+            </p>
+            <div style={{
+              display: 'inline-flex', alignItems: 'center', gap: '6px',
+              background: 'var(--emerald-subtle)', border: '1px solid rgba(16,185,129,0.25)',
+              borderRadius: '99px', padding: '4px 12px', marginTop: '8px',
+            }}>
+              <Zap size={12} color="var(--emerald)" />
+              <span style={{ fontSize: '13px', fontWeight: 600, color: 'var(--emerald)' }}>
+                {state.balance} credits available
+              </span>
+            </div>
+          </div>
+          <PrimaryButton onClick={() => router.push('/chat')}>
+            Open Research Agent →
+          </PrimaryButton>
+        </div>
       </Screen>
     )
   }
 
-  // no_credits | canceled | coupon_error
+  // ── No credits / canceled / coupon error ──
   return (
     <Screen>
       {state.phase === 'canceled' && (
-        <p className="text-yellow-400 text-sm mb-4">Payment was canceled.</p>
+        <Banner icon={<XCircle size={14} />} color="var(--amber)" bg="var(--amber-subtle)" border="rgba(210,153,34,0.25)">
+          Payment was canceled — no charge was made.
+        </Banner>
       )}
       {state.phase === 'coupon_error' && (
-        <p className="text-red-400 text-sm mb-4">{state.message}</p>
+        <Banner icon={<XCircle size={14} />} color="var(--red)" bg="var(--red-subtle)" border="rgba(248,81,73,0.25)">
+          {(state as { message: string }).message}
+        </Banner>
       )}
 
-      <p className="text-2xl font-bold text-white mb-1">You need credits to continue</p>
-      <p className="text-gray-400 text-sm mb-8">Choose how you'd like to get started.</p>
+      <div style={{ textAlign: 'center', marginBottom: '8px' }}>
+        <div style={{
+          width: '48px', height: '48px', borderRadius: '50%',
+          background: 'var(--accent-subtle)', display: 'flex',
+          alignItems: 'center', justifyContent: 'center', margin: '0 auto 16px',
+        }}>
+          <Zap size={22} color="var(--accent-bright)" />
+        </div>
+        <p style={{ fontSize: '17px', fontWeight: 700, color: 'var(--text-primary)', letterSpacing: '-0.3px', marginBottom: '6px' }}>
+          Unlock MicroManus
+        </p>
+        <p style={{ fontSize: '13px', color: 'var(--text-secondary)' }}>
+          Credits power your AI research sessions
+        </p>
+      </div>
 
       {/* Coupon */}
-      <div className="w-full flex gap-2 mb-4">
-        <input
-          type="text"
-          placeholder="Enter coupon code"
-          value={coupon}
-          onChange={e => setCoupon(e.target.value)}
-          className="flex-1 rounded-lg border border-gray-700 bg-gray-800 px-3 py-2 text-sm text-white placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-        />
-        <button
-          onClick={handleApplyCoupon}
-          disabled={applying || !coupon.trim()}
-          className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-500 disabled:opacity-50 transition-colors"
-        >
-          {applying ? 'Applying…' : 'Apply'}
-        </button>
+      <div style={{ width: '100%', marginBottom: '12px' }}>
+        <label style={{ fontSize: '11px', fontWeight: 500, color: 'var(--text-secondary)', letterSpacing: '0.08em', textTransform: 'uppercase', display: 'block', marginBottom: '6px' }}>
+          Redeem coupon
+        </label>
+        <div style={{ display: 'flex', gap: '8px' }}>
+          <input
+            type="text"
+            placeholder="EARLY-ACCESS-2025"
+            value={coupon}
+            onChange={e => setCoupon(e.target.value)}
+            onKeyDown={e => e.key === 'Enter' && coupon.trim() && handleApplyCoupon()}
+            style={{
+              flex: 1, padding: '10px 12px', borderRadius: 'var(--radius-md)',
+              border: '1px solid var(--border)', background: 'var(--bg-elevated)',
+              color: 'var(--text-primary)', fontSize: '13px',
+              outline: 'none', fontFamily: 'var(--font-mono)',
+              transition: 'border-color 0.15s',
+            }}
+            onFocus={e => (e.currentTarget.style.borderColor = 'rgba(110,86,207,0.5)')}
+            onBlur={e => (e.currentTarget.style.borderColor = 'var(--border)')}
+          />
+          <button
+            onClick={handleApplyCoupon}
+            disabled={applying || !coupon.trim()}
+            style={{
+              display: 'flex', alignItems: 'center', gap: '6px',
+              padding: '10px 14px', borderRadius: 'var(--radius-md)',
+              border: 'none', background: 'var(--accent)',
+              color: '#fff', fontSize: '13px', fontWeight: 500,
+              cursor: applying || !coupon.trim() ? 'not-allowed' : 'pointer',
+              opacity: applying || !coupon.trim() ? 0.5 : 1,
+              transition: 'all 0.15s', fontFamily: 'var(--font-sans)',
+            }}
+          >
+            <Ticket size={13} />
+            {applying ? 'Applying…' : 'Apply'}
+          </button>
+        </div>
       </div>
 
-      <div className="w-full flex items-center gap-3 mb-4">
-        <div className="flex-1 h-px bg-gray-700" />
-        <span className="text-xs text-gray-500">or</span>
-        <div className="flex-1 h-px bg-gray-700" />
+      {/* Divider */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: '12px', width: '100%', marginBottom: '12px' }}>
+        <div style={{ flex: 1, height: '1px', background: 'var(--border)' }} />
+        <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>or purchase</span>
+        <div style={{ flex: 1, height: '1px', background: 'var(--border)' }} />
       </div>
 
-      {/* Pay */}
-      <button onClick={handleBuyCredits} className={btn}>
-        Pay $5 for 5 Credits
-      </button>
+      {/* Buy */}
+      <PrimaryButton onClick={handleBuyCredits} icon={<CreditCard size={14} />}>
+        Pay $5 · Get 5 Credits
+      </PrimaryButton>
+
+      <p style={{ fontSize: '11px', color: 'var(--text-muted)', textAlign: 'center', marginTop: '12px' }}>
+        Powered by Stripe · Secure payment
+      </p>
 
       <button
         onClick={handleSignOut}
-        className="mt-6 text-xs text-gray-600 hover:text-gray-400 transition-colors"
+        style={{
+          display: 'flex', alignItems: 'center', gap: '6px',
+          marginTop: '16px', background: 'none', border: 'none',
+          color: 'var(--text-muted)', fontSize: '12px',
+          cursor: 'pointer', transition: 'color 0.15s', fontFamily: 'var(--font-sans)',
+        }}
+        onMouseEnter={e => (e.currentTarget.style.color = 'var(--text-secondary)')}
+        onMouseLeave={e => (e.currentTarget.style.color = 'var(--text-muted)')}
       >
-        Sign out
+        <LogOut size={12} /> Sign out
       </button>
     </Screen>
   )
 }
 
-// ── Helpers ─────────────────────────────────────────────────────────
-const btn =
-  'w-full rounded-lg bg-indigo-600 px-4 py-3 text-sm font-semibold text-white hover:bg-indigo-500 transition-colors'
-
+// ── Helpers ──────────────────────────────────────────────────────────────────
 function Screen({ children }: { children: React.ReactNode }) {
   return (
-    <main className="min-h-screen flex items-center justify-center bg-gray-950">
-      <div className="w-full max-w-sm rounded-2xl border border-gray-800 bg-gray-900 p-8 shadow-xl flex flex-col items-center text-center gap-4">
+    <main style={{
+      minHeight: '100vh', display: 'flex', alignItems: 'center',
+      justifyContent: 'center', padding: '24px',
+      background: 'var(--bg-base)', position: 'relative', overflow: 'hidden',
+    }}>
+      <div style={{ position: 'absolute', top: '-20%', left: '50%', transform: 'translateX(-50%)', width: '500px', height: '300px', background: 'radial-gradient(ellipse, rgba(110,86,207,0.12) 0%, transparent 70%)', pointerEvents: 'none' }} />
+      <div className="animate-fade-in-up" style={{
+        width: '100%', maxWidth: '400px',
+        background: 'var(--bg-surface)', border: '1px solid var(--border)',
+        borderRadius: 'var(--radius-xl)', padding: '32px',
+        boxShadow: 'var(--shadow-lg)',
+        display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '0',
+        position: 'relative', zIndex: 1,
+      }}>
         {children}
       </div>
     </main>
@@ -214,6 +295,61 @@ function Screen({ children }: { children: React.ReactNode }) {
 
 function Spinner() {
   return (
-    <div className="h-10 w-10 animate-spin rounded-full border-4 border-gray-700 border-t-indigo-500" />
+    <div style={{
+      width: '22px', height: '22px', borderRadius: '50%',
+      border: '2px solid var(--bg-overlay)', borderTopColor: 'var(--accent)',
+      animation: 'spin 0.7s linear infinite',
+    }} />
+  )
+}
+
+function PrimaryButton({ children, onClick, icon, disabled }: { children: React.ReactNode; onClick?: () => void; icon?: React.ReactNode; disabled?: boolean }) {
+  return (
+    <button
+      onClick={onClick}
+      disabled={disabled}
+      style={{
+        width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center',
+        gap: '8px', padding: '12px 20px',
+        borderRadius: 'var(--radius-md)', border: 'none',
+        background: 'linear-gradient(135deg, var(--accent) 0%, #8b74f8 100%)',
+        color: '#fff', fontSize: '14px', fontWeight: 600,
+        cursor: disabled ? 'not-allowed' : 'pointer', opacity: disabled ? 0.5 : 1,
+        transition: 'opacity 0.15s, transform 0.1s',
+        boxShadow: '0 2px 16px rgba(110,86,207,0.35)',
+        fontFamily: 'var(--font-sans)',
+      }}
+      onMouseEnter={e => !disabled && ((e.currentTarget.style.opacity = '0.92'))}
+      onMouseLeave={e => !disabled && ((e.currentTarget.style.opacity = '1'))}
+      onMouseDown={e => !disabled && ((e.currentTarget.style.transform = 'scale(0.98)'))}
+      onMouseUp={e => !disabled && ((e.currentTarget.style.transform = 'scale(1)'))}
+    >
+      {icon}{children}
+    </button>
+  )
+}
+
+function Banner({ children, icon, color, bg, border }: { children: React.ReactNode; icon?: React.ReactNode; color: string; bg: string; border: string }) {
+  return (
+    <div style={{
+      display: 'flex', alignItems: 'center', gap: '8px',
+      padding: '10px 14px', borderRadius: 'var(--radius-md)',
+      background: bg, border: `1px solid ${border}`,
+      color, fontSize: '13px', width: '100%', marginBottom: '16px',
+    }}>
+      {icon} {children}
+    </div>
+  )
+}
+
+export default function PaywallPage() {
+  return (
+    <Suspense fallback={
+      <main style={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'var(--bg-base)' }}>
+        <div style={{ width: '22px', height: '22px', borderRadius: '50%', border: '2px solid var(--bg-overlay)', borderTopColor: 'var(--accent)', animation: 'spin 0.7s linear infinite' }} />
+      </main>
+    }>
+      <PaywallContent />
+    </Suspense>
   )
 }

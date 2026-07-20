@@ -3,6 +3,7 @@ import OpenAI from 'openai'
 import { GoogleGenAI } from '@google/genai'
 import { prisma } from './prisma'
 import { ANTHROPIC_TOOLS, OPENAI_TOOLS, GEMINI_TOOLS, executeTool } from './tools'
+import { calculateCost } from './pricing'
 
 // ── Types ────────────────────────────────────────────────────────────────────
 export type Provider = 'anthropic' | 'openai' | 'kimi' | 'gemini'
@@ -112,17 +113,29 @@ async function runAnthropicLoop(params: AgentLoopParams): Promise<AgentResult> {
     // Persist ChatTurn
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const usage = response.usage as any
+    const inputTokens = usage.input_tokens ?? 0
+    const outputTokens = usage.output_tokens ?? 0
+    const cacheCreationTokens = usage.cache_creation_input_tokens ?? 0
+    const cacheReadTokens = usage.cache_read_input_tokens ?? 0
+    const costUsd = calculateCost(params.model, inputTokens, outputTokens, cacheCreationTokens, cacheReadTokens)
+
     await prisma.chatTurn.create({
       data: {
         chatId:              params.chatId,
         turnNumber,
         model:               params.model,
-        inputTokens:         usage.input_tokens         ?? 0,
-        outputTokens:        usage.output_tokens        ?? 0,
-        cacheCreationTokens: usage.cache_creation_input_tokens ?? 0,
-        cacheReadTokens:     usage.cache_read_input_tokens     ?? 0,
-        costUsd:             0, // TODO: cost calculation
+        inputTokens,
+        outputTokens,
+        cacheCreationTokens,
+        cacheReadTokens,
+        costUsd,
       },
+    })
+
+    // Deduct cost
+    await prisma.user.update({
+      where: { id: params.userId },
+      data: { creditBalance: { decrement: costUsd } },
     })
 
     if (response.stop_reason !== 'tool_use') {
@@ -213,17 +226,27 @@ async function runOpenAILoop(params: AgentLoopParams): Promise<AgentResult> {
     console.log(`[agent] tokens — prompt: ${response.usage?.prompt_tokens}, completion: ${response.usage?.completion_tokens}`)
 
     // Persist ChatTurn
+    const inputTokens = response.usage?.prompt_tokens ?? 0
+    const outputTokens = response.usage?.completion_tokens ?? 0
+    const costUsd = calculateCost(params.model, inputTokens, outputTokens)
+
     await prisma.chatTurn.create({
       data: {
         chatId:              params.chatId,
         turnNumber,
         model:               params.model,
-        inputTokens:         response.usage?.prompt_tokens    ?? 0,
-        outputTokens:        response.usage?.completion_tokens ?? 0,
+        inputTokens,
+        outputTokens,
         cacheCreationTokens: 0,
         cacheReadTokens:     0,
-        costUsd:             0,
+        costUsd,
       },
+    })
+
+    // Deduct cost
+    await prisma.user.update({
+      where: { id: params.userId },
+      data: { creditBalance: { decrement: costUsd } },
     })
 
     if (finishReason !== 'tool_calls') {
@@ -314,17 +337,27 @@ async function runGeminiLoop(params: AgentLoopParams): Promise<AgentResult> {
     console.log(`[agent] tokens — prompt: ${response.usageMetadata?.promptTokenCount}, candidates: ${response.usageMetadata?.candidatesTokenCount}`)
 
     // Persist ChatTurn
+    const inputTokens = response.usageMetadata?.promptTokenCount ?? 0
+    const outputTokens = response.usageMetadata?.candidatesTokenCount ?? 0
+    const costUsd = calculateCost(params.model, inputTokens, outputTokens)
+
     await prisma.chatTurn.create({
       data: {
         chatId:              params.chatId,
         turnNumber,
         model:               params.model,
-        inputTokens:         response.usageMetadata?.promptTokenCount ?? 0,
-        outputTokens:        response.usageMetadata?.candidatesTokenCount ?? 0,
+        inputTokens,
+        outputTokens,
         cacheCreationTokens: 0,
         cacheReadTokens:     0,
-        costUsd:             0,
+        costUsd,
       },
+    })
+
+    // Deduct cost
+    await prisma.user.update({
+      where: { id: params.userId },
+      data: { creditBalance: { decrement: costUsd } },
     })
 
     if (!functionCalls || functionCalls.length === 0) {

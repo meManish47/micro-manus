@@ -103,15 +103,7 @@ export async function POST(request: NextRequest) {
     data:  { messages: result.messages },
   })
 
-  // ── Deduct one credit per completed turn ──────────────────────────────────────
-  // (1 credit = 1 full user→agent exchange, regardless of how many tool calls)
-  if (!result.outOfCredits) {
-    await prisma.user.update({
-      where: { id: user.id },
-      data:  { creditBalance: { decrement: 1 } },
-    })
-  }
-
+  // (Legacy 1 credit deduction was removed here as we now deduct costUsd iteratively in agent loop)
   return NextResponse.json({
     chatId,
     answer:       result.answer,
