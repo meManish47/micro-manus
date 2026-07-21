@@ -44,7 +44,8 @@ export const ANTHROPIC_TOOLS = [
       'Use this for ANY question about: recent events, breaking news, current prices, ' +
       'sports scores, weather, stock values, latest software releases, political updates, ' +
       'or any fact that could have changed after your training cutoff. ' +
-      'When in doubt about whether information is current, search first.',
+      'When in doubt about whether information is current, search first. ' +
+      'Prefer fewer, broader searches over many narrow ones. Combine related sub-questions into a single query when possible.',
     input_schema: {
       type: 'object' as const,
       properties: {
@@ -99,7 +100,8 @@ export const OPENAI_TOOLS = [
         'Use this for ANY question about: recent events, breaking news, current prices, ' +
         'sports scores, weather, stock values, latest software releases, political updates, ' +
         'or any fact that could have changed after your training cutoff. ' +
-        'When in doubt about whether information is current, search first.',
+        'When in doubt about whether information is current, search first. ' +
+        'Prefer fewer, broader searches over many narrow ones. Combine related sub-questions into a single query when possible.',
       parameters: {
         type: 'object',
         properties: {

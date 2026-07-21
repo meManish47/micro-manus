@@ -26,7 +26,15 @@ export interface AgentResult {
   outOfCredits?: boolean
 }
 
-const MAX_ITERATIONS = 10
+const MAX_ITERATIONS = 6
+
+// ── Timeout Helper ─────────────────────────────────────────────────────────────
+async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, operation: string): Promise<T> {
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    setTimeout(() => reject(new Error(`${operation} timed out after ${timeoutMs}ms`)), timeoutMs)
+  })
+  return Promise.race([promise, timeoutPromise])
+}
 
 // ── Retry Helper ─────────────────────────────────────────────────────────────
 async function withRetry<T>(fn: () => Promise<T>): Promise<T> {
@@ -80,8 +88,17 @@ async function runAnthropicLoop(params: AgentLoopParams): Promise<AgentResult> {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let messages: any[] = [...params.messages]
   let turnNumber = 0
+  const startTime = Date.now()
 
   while (turnNumber < MAX_ITERATIONS) {
+    // Check total elapsed time before starting new iteration
+    if (Date.now() - startTime > 100000) {
+      console.log('[agent] Total time limit (100s) reached, returning partial results.')
+      return {
+        answer: 'Response is taking too long. Showing partial results - please try a more specific query.',
+        messages,
+      }
+    }
     // Credit check before every iteration except the first
     if (turnNumber > 0) {
       const ok = await hasCredits(params.userId)
@@ -99,13 +116,17 @@ async function runAnthropicLoop(params: AgentLoopParams): Promise<AgentResult> {
     console.log(`\n[agent] ── Anthropic iteration ${turnNumber} ──────────────────`)
     console.log(`[agent] model: ${params.model}, messages: ${messages.length}`)
 
-    const response = await withRetry(() => client.messages.create({
-      model:      params.model,
-      max_tokens: 4096,
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      tools:      ANTHROPIC_TOOLS as unknown as any,
-      messages,
-    }))
+    const response = await withRetry(() => withTimeout(
+      client.messages.create({
+        model:      params.model,
+        max_tokens: 4096,
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        tools:      ANTHROPIC_TOOLS as unknown as any,
+        messages,
+      }),
+      25000,
+      'Anthropic API call'
+    ))
 
     console.log(`[agent] stop_reason: ${response.stop_reason}`)
     console.log(`[agent] tokens — in: ${response.usage.input_tokens}, out: ${response.usage.output_tokens}`)
@@ -195,8 +216,17 @@ async function runOpenAILoop(params: AgentLoopParams): Promise<AgentResult> {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let messages: any[] = [...params.messages]
   let turnNumber = 0
+  const startTime = Date.now()
 
   while (turnNumber < MAX_ITERATIONS) {
+    // Check total elapsed time before starting new iteration
+    if (Date.now() - startTime > 100000) {
+      console.log('[agent] Total time limit (100s) reached, returning partial results.')
+      return {
+        answer: 'Response is taking too long. Showing partial results - please try a more specific query.',
+        messages,
+      }
+    }
     if (turnNumber > 0) {
       const ok = await hasCredits(params.userId)
       if (!ok) {
@@ -213,11 +243,15 @@ async function runOpenAILoop(params: AgentLoopParams): Promise<AgentResult> {
     console.log(`\n[agent] ── ${params.provider} iteration ${turnNumber} ──────────────────`)
     console.log(`[agent] model: ${params.model}, messages: ${messages.length}`)
 
-    const response = await withRetry(() => client.chat.completions.create({
-      model:    params.model,
-      tools:    OPENAI_TOOLS,
-      messages,
-    }))
+    const response = await withRetry(() => withTimeout(
+      client.chat.completions.create({
+        model:    params.model,
+        tools:    OPENAI_TOOLS,
+        messages,
+      }),
+      25000,
+      'OpenAI API call'
+    ))
 
     const choice       = response.choices[0]
     const finishReason = choice.finish_reason
@@ -301,8 +335,17 @@ async function runGeminiLoop(params: AgentLoopParams): Promise<AgentResult> {
   })
   
   let turnNumber = 0
+  const startTime = Date.now()
 
   while (turnNumber < MAX_ITERATIONS) {
+    // Check total elapsed time before starting new iteration
+    if (Date.now() - startTime > 100000) {
+      console.log('[agent] Total time limit (100s) reached, returning partial results.')
+      return {
+        answer: 'Response is taking too long. Showing partial results - please try a more specific query.',
+        messages,
+      }
+    }
     if (turnNumber > 0) {
       const ok = await hasCredits(params.userId)
       if (!ok) {
@@ -324,13 +367,17 @@ async function runGeminiLoop(params: AgentLoopParams): Promise<AgentResult> {
       console.log(`[agent] Last message going to Gemini:`, JSON.stringify(messages[messages.length - 1]))
     }
 
-    const response = await withRetry(() => ai.models.generateContent({
-      model: params.model,
-      contents: messages,
-      config: {
-        tools: [{ functionDeclarations: GEMINI_TOOLS }],
-      }
-    }))
+    const response = await withRetry(() => withTimeout(
+      ai.models.generateContent({
+        model: params.model,
+        contents: messages,
+        config: {
+          tools: [{ functionDeclarations: GEMINI_TOOLS }],
+        }
+      }),
+      25000,
+      'Gemini API call'
+    ))
 
     const functionCalls = response.functionCalls
     
