@@ -107,6 +107,7 @@ export default function ChatPage() {
   const [isGeneratingPDF, setIsGeneratingPDF] = useState(false)
   const [error, setError]               = useState<string | null>(null)
   const [chatId, setChatId]             = useState<string | undefined>()
+  const [creditBalance, setCreditBalance] = useState<number | null>(null)
 
   const [provider, setProvider]         = useState<Provider>('anthropic')
   const [model, setModel]               = useState(PROVIDERS[0].models[0])
@@ -118,6 +119,13 @@ export default function ChatPage() {
   const textareaRef    = useRef<HTMLTextAreaElement>(null)
 
   useEffect(() => { messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' }) }, [messages, isLoading])
+
+  useEffect(() => {
+    fetch('/api/credits/status')
+      .then(r => r.json())
+      .then(({ creditBalance }) => setCreditBalance(creditBalance))
+      .catch(() => setCreditBalance(null))
+  }, [])
 
   const providerConfig = PROVIDERS.find(p => p.id === provider)!
 
@@ -299,6 +307,37 @@ export default function ChatPage() {
 
         {/* Footer */}
         <div style={{ padding: '12px', borderTop: '1px solid var(--border)', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+          {/* Credits Display */}
+          <div style={{
+            padding: '10px 12px', borderRadius: 'var(--radius-md)',
+            background: 'var(--bg-elevated)', border: '1px solid var(--border)',
+            display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+          }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <Zap size={14} color="var(--accent-bright)" />
+              <div>
+                <p style={{ fontSize: '11px', color: 'var(--text-muted)', marginBottom: '2px' }}>Credits</p>
+                <p style={{ fontSize: '14px', fontWeight: 600, color: 'var(--text-primary)' }}>
+                  {creditBalance !== null ? creditBalance.toFixed(1) : 'Loading…'}
+                </p>
+              </div>
+            </div>
+            <button
+              onClick={() => router.push('/paywall')}
+              style={{
+                padding: '6px 10px', borderRadius: 'var(--radius-sm)',
+                border: '1px solid rgba(110,86,207,0.3)',
+                background: 'var(--accent-subtle)',
+                color: 'var(--accent-bright)', fontSize: '11px', fontWeight: 500,
+                cursor: 'pointer', transition: 'all 0.15s', fontFamily: 'var(--font-sans)',
+              }}
+              onMouseEnter={e => { e.currentTarget.style.background = 'rgba(110,86,207,0.18)'; e.currentTarget.style.borderColor = 'rgba(110,86,207,0.5)' }}
+              onMouseLeave={e => { e.currentTarget.style.background = 'var(--accent-subtle)'; e.currentTarget.style.borderColor = 'rgba(110,86,207,0.3)' }}
+            >
+              Top up
+            </button>
+          </div>
+
           {canExportPDF && (
             <button
               onClick={handleGeneratePDF}
