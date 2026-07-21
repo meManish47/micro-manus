@@ -13,12 +13,13 @@ datasource db {
 }
 
 model User {
-  id            String   @id // Supabase auth user id
-  email         String   @unique
-  creditBalance Float    @default(0)
-  createdAt     DateTime @default(now())
-  chats         Chat[]
-  payments      Payment[]
+  id             String   @id // Supabase auth user id
+  email          String   @unique
+  creditBalance  Float    @default(0)
+  couponRedeemed Boolean  @default(false)
+  createdAt      DateTime @default(now())
+  chats          Chat[]
+  payments       Payment[]
 }
 
 model Chat {

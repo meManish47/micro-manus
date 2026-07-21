@@ -13,6 +13,7 @@ type State =
   | { phase: 'timeout' }
   | { phase: 'canceled' }
   | { phase: 'coupon_error'; message: string }
+  | { phase: 'coupon_success'; balance: number }
 
 function PaywallContent() {
   const router       = useRouter()
@@ -64,7 +65,13 @@ function PaywallContent() {
     })
     const data = await res.json()
     setApplying(false)
-    res.ok ? router.replace('/chat') : setState({ phase: 'coupon_error', message: data.error ?? 'Invalid coupon' })
+    
+    if (res.ok) {
+      setState({ phase: 'coupon_success', balance: data.creditBalance })
+      setTimeout(() => router.replace('/chat'), 1000)
+    } else {
+      setState({ phase: 'coupon_error', message: data.error ?? 'Invalid coupon' })
+    }
   }
 
   async function handleSignOut() {
@@ -126,6 +133,41 @@ function PaywallContent() {
           <PrimaryButton onClick={() => window.location.reload()} icon={<RefreshCw size={14} />}>
             Refresh page
           </PrimaryButton>
+        </div>
+      </Screen>
+    )
+  }
+
+  // ── Coupon success ──
+  if (state.phase === 'coupon_success') {
+    return (
+      <Screen>
+        <div style={{ textAlign: 'center', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '16px' }}>
+          <div style={{
+            width: '56px', height: '56px', borderRadius: '50%',
+            background: 'var(--emerald-subtle)', display: 'flex',
+            alignItems: 'center', justifyContent: 'center',
+          }}>
+            <CheckCircle size={26} color="var(--emerald)" />
+          </div>
+          <div>
+            <p style={{ fontSize: '16px', fontWeight: 600, color: 'var(--text-primary)', marginBottom: '4px' }}>
+              Coupon applied!
+            </p>
+            <div style={{
+              display: 'inline-flex', alignItems: 'center', gap: '6px',
+              background: 'var(--emerald-subtle)', border: '1px solid rgba(16,185,129,0.25)',
+              borderRadius: '99px', padding: '4px 12px', marginTop: '8px',
+            }}>
+              <Zap size={12} color="var(--emerald)" />
+              <span style={{ fontSize: '13px', fontWeight: 600, color: 'var(--emerald)' }}>
+                {state.balance} credits available
+              </span>
+            </div>
+          </div>
+          <p style={{ fontSize: '13px', color: 'var(--text-secondary)' }}>
+            Redirecting to chat…
+          </p>
         </div>
       </Screen>
     )
